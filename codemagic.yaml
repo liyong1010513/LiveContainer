@@ -1,0 +1,49 @@
+workflows:
+  lc-sidestore-build:
+    name: LiveContainer+SideStore Build
+    instance_type: mac_mini_m1
+    max_build_duration: 60
+    environment:
+      xcode: latest
+      vars:
+        scheme: LiveContainer
+        archive_path: archive
+        CHANNEL: nightly
+        RELEASE_NAME: Nightly
+    cache:
+      cache_paths:
+        - ~/Library/Caches/org.swift.swiftpm
+    scripts:
+      - name: Build patched SideStore
+        script: |
+          git clone --branch LiveContainerSupport --depth 1 https://github.com/liyong1010513/SideStore.git /tmp/SideStoreBuild
+          cd /tmp/SideStoreBuild
+          git submodule update --init --recursive
+          git -C Dependencies/SideSign fetch origin main
+          git -C Dependencies/SideSign checkout origin/main
+          grep -n "X-Apple-Client-App-Name" Dependencies/SideSign/Sources/DeveloperPortal/Authentication.swift
+          eval "$(/opt/homebrew/bin/brew shellenv)" || true
+          brew install ldid xcbeautify
+          MARKETING_VERSION=$(python3 scripts/ci/workflow.py get-marketing-version)
+          SHORT_COMMIT=$(python3 scripts/ci/workflow.py commit-id)
+          NORMALIZED_VERSION=$(python3 scripts/ci/workflow.py compute-normalized "$MARKETING_VERSION" "1" "$SHORT_COMMIT")
+          python3 scripts/ci/workflow.py set-marketing-version "$NORMALIZED_VERSION"
+          ARTIFACTS_DIR="$HOME/Library/Caches/org.swift.swiftpm/artifacts"
+          mkdir -p "$ARTIFACTS_DIR"
+          curl -fsSL "https://github.com/krzyzanowskim/OpenSSL/releases/download/3.6.2000/OpenSSL.xcframework.zip" -o "$ARTIFACTS_DIR/https___github_com_krzyzanowskim_OpenSSL_releases_download_3_6_2000_OpenSSL_xcframework_zip" || true
+          curl -fsSL "https://github.com/mahee96/unicorn/releases/download/2.1.4-multiarch/Unicorn.xcframework.zip" -o "$ARTIFACTS_DIR/https___github_com_mahee96_unicorn_releases_download_2_1_4_multiarch_Unicorn_xcframework_zip" || true
+          python3 scripts/ci/workflow.py build
+          ls -la SideStore.ipa
+      - name: Archive LiveContainer
+        script: |
+          git submodule update --init --recursive
+          xcodebuild archive -archivePath "$archive_path" -scheme "$scheme" -project LiveContainer.xcodeproj -sdk iphoneos -arch arm64 -configuration Release | xcpretty && exit ${PIPESTATUS[0]}
+      - name: Package LiveContainer+SideStore
+        script: |
+          sed -i '' 's|wget https://github.com/LiveContainer/SideStore/releases/download/nightly/SideStore.ipa|cp /tmp/SideStoreBuild/SideStore.ipa .|' .github/build_github.sh
+          grep -n SideStore.ipa .github/build_github.sh
+          sh .github/build_github.sh
+          ls -la *.ipa
+    artifacts:
+      - LiveContainer+SideStore.ipa
+      - LiveContainer.ipa
